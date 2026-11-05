@@ -202,3 +202,20 @@ INSERT INTO settings (key, value) VALUES
   ('commission_pct', '10'),
   ('subscription_commission_pct', '8')
 ON CONFLICT (key) DO NOTHING;
+
+-- Security: lock every table to the server.
+-- The app talks to Postgres directly as the table owner, which RLS does not restrict.
+-- Supabase's public API (anon/authenticated keys) gets no access: RLS on, no policies.
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['areas','households','ledger_entries','order_items','orders','plans',
+    'presswala_areas','presswalas','price_items','schedules','settings','settlements','subscriptions','users']
+  LOOP
+    EXECUTE format('ALTER TABLE IF EXISTS public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', t);
+  END LOOP;
+EXCEPTION WHEN undefined_object THEN
+  -- Plain Postgres (local dev) has no anon/authenticated roles. RLS is still enabled above.
+  NULL;
+END $$;
