@@ -213,9 +213,19 @@ BEGIN
     'presswala_areas','presswalas','price_items','schedules','settings','settlements','subscriptions','users']
   LOOP
     EXECUTE format('ALTER TABLE IF EXISTS public.%I ENABLE ROW LEVEL SECURITY', t);
+  END LOOP;
+END $$;
+
+-- Separate block: plain Postgres (local dev) has no anon/authenticated roles, and an error
+-- here must not undo the RLS lines above.
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['areas','households','ledger_entries','order_items','orders','plans',
+    'presswala_areas','presswalas','price_items','schedules','settings','settlements','subscriptions','users']
+  LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', t);
   END LOOP;
 EXCEPTION WHEN undefined_object THEN
-  -- Plain Postgres (local dev) has no anon/authenticated roles. RLS is still enabled above.
   NULL;
 END $$;
