@@ -2,7 +2,8 @@
 import bcrypt from 'bcryptjs'
 import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
-import { endSession, normalizePhone, startSession } from '@/lib/auth'
+import { endSession, getSession, normalizePhone, startSession } from '@/lib/auth'
+import { autoAssignPresswala } from '@/lib/data'
 import { HOME_FOR_ROLE, type Role } from '@/lib/session'
 import defaultPrices from '@/db/default-prices.json'
 import { num, str } from './util'
@@ -48,8 +49,8 @@ export async function registerCustomer(_: FormState, fd: FormData): Promise<Form
   if ('error' in b) return b
   const areaId = num(fd, 'area_id')
   const address = str(fd, 'address')
-  if (!areaId) return { error: 'Choose your sector / society.' }
-  if (address.length < 3) return { error: 'Enter your house / flat number and tower.' }
+  if (!areaId) return { error: 'Choose your society or sector.' }
+  if (address.length < 1) return { error: 'Enter your house or flat number.' }
   const [area] = await sql`SELECT id FROM areas WHERE id = ${areaId} AND active`
   if (!area) return { error: 'Choose your sector / society.' }
 
@@ -69,16 +70,19 @@ export async function registerCustomer(_: FormState, fd: FormData): Promise<Form
     if ((e as { code?: string }).code === '23505') return { error: 'This mobile number is already registered. Log in instead.' }
     throw e
   }
+  // No "choose a presswala" step: the best one for the area is linked straight away
+  // (changeable later in Account). If none serves the area yet, the home screen says so.
+  await autoAssignPresswala(uid, areaId, num(fd, 'lat') != null ? { lat: num(fd, 'lat')!, lng: num(fd, 'lng')! } : null)
   await startSession({ uid, role: 'customer', name: b.name })
-  redirect('/c/presswala')
+  redirect('/c')
 }
 
 export async function registerPresswala(_: FormState, fd: FormData): Promise<FormState> {
   const b = validateBasics(fd)
   if ('error' in b) return b
-  const shop = str(fd, 'shop_name') || `${b.name} Press`
+  const shop = str(fd, 'shop_name') || `${b.name.split(' ')[0]}'s Press`
   const areaIds = fd.getAll('area_ids').map(Number).filter(Boolean)
-  if (!areaIds.length) return { error: 'Choose at least one sector / society you serve.' }
+  if (!areaIds.length) return { error: 'Tick at least one society or sector where you work.' }
 
   const hash = await bcrypt.hash(b.password, 10)
   let uid: number
@@ -106,6 +110,18 @@ export async function registerPresswala(_: FormState, fd: FormData): Promise<For
   }
   await startSession({ uid, role: 'presswala', name: b.name })
   redirect('/p')
+}
+
+export async function changePassword(_: FormState, fd: FormData): Promise<FormState> {
+  const s = await getSession()
+  if (!s) redirect('/login')
+  const current = str(fd, 'current')
+  const next = str(fd, 'next')
+  if (next.length < 6) return { error: 'New password must be at least 6 characters.' }
+  const [u] = await sql<{ password_hash: string }[]>`SELECT password_hash FROM users WHERE id = ${s.uid}`
+  if (!u || !(await bcrypt.compare(current, u.password_hash))) return { error: 'Current password is wrong.' }
+  await sql`UPDATE users SET password_hash = ${await bcrypt.hash(next, 10)} WHERE id = ${s.uid}`
+  return { ok: 'Password changed.' }
 }
 
 export async function logout() {

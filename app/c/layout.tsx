@@ -9,10 +9,8 @@ export default async function CustomerLayout({ children }: LayoutProps<'/c'>) {
       userName={s.name}
       nav={[
         { href: '/c', label: 'Home', icon: '🏠', exact: true },
-        { href: '/c/book', label: 'Book', icon: '📅' },
         { href: '/c/orders', label: 'Orders', icon: '🧺' },
-        { href: '/c/khata', label: 'Khata', icon: '📒' },
-        { href: '/c/profile', label: 'Profile', icon: '👤' },
+        { href: '/c/account', label: 'Account', icon: '👤' },
       ]}
     >
       {children}

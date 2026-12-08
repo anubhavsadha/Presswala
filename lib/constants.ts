@@ -22,20 +22,22 @@ export function slotLabel(id: string) {
 
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
+// Customers and presswalas see three plain states; "accepted" and "ready" exist in the data
+// for history but read the same as their neighbours.
 export const STATUS_LABELS: Record<string, string> = {
-  requested: 'Requested',
-  accepted: 'Accepted',
-  picked_up: 'Picked up · ironing',
-  ready: 'Ironed · ready',
+  requested: 'Booked',
+  accepted: 'Booked',
+  picked_up: 'With presswala',
+  ready: 'With presswala',
   delivered: 'Delivered',
   cancelled: 'Cancelled',
 }
 
 export const STATUS_HI: Record<string, string> = {
-  requested: 'नया',
-  accepted: 'मंज़ूर',
+  requested: 'बुक',
+  accepted: 'बुक',
   picked_up: 'उठाया',
-  ready: 'तैयार',
+  ready: 'उठाया',
   delivered: 'दे दिया',
   cancelled: 'रद्द',
 }

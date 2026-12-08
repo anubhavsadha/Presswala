@@ -1,3 +1,4 @@
+import { PasswordForm } from '@/components/PasswordForm'
 import { PageHeader } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
 import { getPresswala, listAreas, presswalaAreas, priceList } from '@/lib/data'
@@ -17,6 +18,7 @@ export default async function Settings() {
         daily_piece_capacity: pw.daily_piece_capacity, slot_capacity: pw.slot_capacity, working_days: pw.working_days,
         accepting: pw.accepting, lat: pw.lat, lng: pw.lng,
       }} areas={areas.map((a) => ({ id: a.id, name: a.name }))} mine={mine.map((a) => a.id)} />
+      <PasswordForm />
       <PriceForm prices={prices.map((p) => ({ id: p.id, name: p.name, price: p.price, active: p.active, is_regular: p.is_regular }))} />
     </div>
   )

@@ -12,14 +12,14 @@ export const metadata = { title: 'Khata' }
 export default async function Khata() {
   const s = await requireRole('customer')
   const h = await getHousehold(s.uid)
-  if (!h?.presswala_id) redirect('/c/presswala')
+  if (!h?.presswala_id) redirect('/c')
   const [pw, bal, entries] = await Promise.all([getPresswala(h.presswala_id), balance(s.uid, h.presswala_id), ledger(s.uid, h.presswala_id)])
-  if (!pw) redirect('/c/presswala')
+  if (!pw) redirect('/c')
   const due = Math.max(0, bal.owed - bal.pending)
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Khata" subtitle={`Your account with ${pw.name}`} />
+      <PageHeader title="Payments" subtitle={`Your khata with ${pw.name}`} back="/c" />
       <Card>
         <div className="text-sm text-stone-500">{bal.owed >= 0 ? 'You owe' : 'Advance with presswala'}</div>
         <div className={`text-3xl font-extrabold ${bal.owed > 0 ? 'text-red-600' : 'text-emerald-600'}`}>{rupees(Math.abs(bal.owed))}</div>

@@ -13,9 +13,9 @@ export default async function BookPage({ searchParams }: PageProps<'/c/book'>) {
   const s = await requireRole('customer')
   const q = await searchParams
   const h = await getHousehold(s.uid)
-  if (!h?.presswala_id) redirect('/c/presswala')
+  if (!h?.presswala_id) redirect('/c')
   const pw = await getPresswala(h.presswala_id)
-  if (!pw) redirect('/c/presswala')
+  if (!pw) redirect('/c')
 
   const today = todayIST()
   const days = Array.from({ length: 8 }, (_, i) => addDays(today, i)).map((d) => ({
@@ -31,7 +31,7 @@ export default async function BookPage({ searchParams }: PageProps<'/c/book'>) {
 
   return (
     <div>
-      <PageHeader title="Book a pickup" subtitle={`with ${pw.name} · ${h.area_name}`} />
+      <PageHeader title="Book a pickup" subtitle={`${pw.name} · ${h.area_name}`} back="/c" />
       <div className="label">Day</div>
       <div className="-mx-4 mb-4 flex gap-2 overflow-x-auto px-4 pb-1">
         {days.map((d) => (

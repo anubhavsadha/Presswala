@@ -1,4 +1,5 @@
 import { recordSettlement, setVerified, toggleUser } from '@/app/actions/admin'
+import { ResetPassword } from '@/components/ResetPassword'
 import { SubmitButton } from '@/components/SubmitButton'
 import { Badge, Card, PageHeader } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
@@ -47,6 +48,7 @@ export default async function AdminPresswalas() {
                   <input type="hidden" name="user_id" value={p.user_id} />
                   <SubmitButton className="btn-ghost px-3 py-1.5 text-xs">{p.active ? 'Disable' : 'Enable'}</SubmitButton>
                 </form>
+                <ResetPassword userId={p.user_id} phone={p.phone} />
               </div>
             </div>
             <div className="mt-3 flex items-center justify-between gap-2 border-t border-stone-100 pt-3 text-sm">

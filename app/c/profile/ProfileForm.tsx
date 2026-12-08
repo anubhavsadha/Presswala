@@ -9,7 +9,7 @@ type H = { name: string; area_id: number; address: string; landmark: string; lat
 export function ProfileForm({ household: h, areas }: { household: H; areas: { id: number; name: string }[] }) {
   const [state, action] = useActionState(updateProfile, undefined)
   return (
-    <form action={action} className="card space-y-4">
+    <form action={action} className="space-y-4">
       <div>
         <label className="label" htmlFor="name">Name</label>
         <input id="name" name="name" defaultValue={h.name} className="input" />

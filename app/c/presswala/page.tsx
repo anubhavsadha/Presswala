@@ -28,7 +28,7 @@ export default async function ChoosePresswala({ searchParams }: PageProps<'/c/pr
       <PageHeader
         title="Presswalas in your area"
         subtitle={`Serving ${h.area_name}. Only presswalas who cover your sector are shown.`}
-        back={h.presswala_id ? '/c' : undefined}
+        back="/c/account"
       />
       {q.moved && <div className="mb-3"><Notice>Your previous presswala does not serve your new area. Please choose one here.</Notice></div>}
       {q.error && <div className="mb-3"><Notice tone="red">That presswala is no longer available. Pick another.</Notice></div>}

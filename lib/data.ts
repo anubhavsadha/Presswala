@@ -188,11 +188,12 @@ export async function dayPlan(presswalaId: number, date: string) {
     ${stopSelect} WHERE o.presswala_id = ${presswalaId} AND o.service_date = ${date}
       AND o.status IN ('requested', 'accepted') ORDER BY o.created_at`
   const drops = await sql<StopOrder[]>`
-    ${stopSelect} WHERE o.presswala_id = ${presswalaId} AND o.return_date = ${date}
-      AND o.status IN ('picked_up', 'ready') ORDER BY o.created_at`
+    ${stopSelect} WHERE o.presswala_id = ${presswalaId}
+      AND (o.return_date = ${date} OR (${date} = ${todayIST()} AND o.return_date < ${date}))
+      AND o.status IN ('picked_up', 'ready') ORDER BY o.return_date, o.created_at`
   const inShop = await sql<StopOrder[]>`
     ${stopSelect} WHERE o.presswala_id = ${presswalaId} AND o.status IN ('picked_up', 'ready')
-      AND o.return_date <> ${date} ORDER BY o.return_date, o.return_slot`
+      AND o.return_date > ${date} ORDER BY o.return_date, o.return_slot`
 
   const start = p?.lat != null && p?.lng != null ? { lat: p.lat, lng: p.lng } : null
   const pickupIdx = (id: string) => PICKUP_SLOTS.findIndex((s) => s.id === id)
@@ -239,4 +240,56 @@ export async function commissionDue(presswalaId: number) {
       + (SELECT COALESCE(sum(commission), 0) FROM subscriptions WHERE presswala_id = ${presswalaId} AND status <> 'cancelled')::float AS commission,
       (SELECT COALESCE(sum(amount), 0) FROM settlements WHERE presswala_id = ${presswalaId})::float AS settled`
   return { ...r, due: Math.round((r.commission - r.settled) * 100) / 100 }
+}
+
+export type PickupSuggestion = { date: string; slot: string; returnSlot: string; reason: string }
+
+/**
+ * The one-tap booking offer on the household home screen: the earliest working day with a
+ * free slot, preferring the slot when the presswala is already nearby, and the customer's
+ * usual return time.
+ */
+export async function suggestPickup(customerId: number, presswalaId: number, areaId: number): Promise<PickupSuggestion | null> {
+  const pw = await getPresswala(presswalaId)
+  if (!pw) return null
+  const [last] = await sql<{ return_slot: string }[]>`
+    SELECT return_slot FROM orders WHERE customer_id = ${customerId} ORDER BY created_at DESC LIMIT 1`
+  const busy = new Set((await sql<{ d: string }[]>`
+    SELECT service_date AS d FROM orders WHERE customer_id = ${customerId} AND status IN ('requested', 'accepted')
+      AND service_date >= ${todayIST()}`).map((r) => r.d))
+  for (let i = 0; i < 8; i++) {
+    const date = addDays(todayIST(), i)
+    if (!pw.working_days.includes(new Date(date + 'T00:00:00Z').getUTCDay()) || busy.has(date)) continue
+    const advice = await slotAdvice(presswalaId, date, areaId)
+    const pick = advice.find((a) => a.recommended)
+    if (!pick) continue
+    let returnSlot = last?.return_slot ?? '18-20'
+    if (pick.slot === '11-13' && returnSlot === '16-18') returnSlot = '18-20'
+    return { date, slot: pick.slot, returnSlot, reason: pick.sameArea > 0 ? 'Your presswala is already nearby then' : '' }
+  }
+  return null
+}
+
+/** Links a household to the best presswala serving its area, if any has room. */
+export async function autoAssignPresswala(customerId: number, areaId: number, home: Point | null) {
+  const best = (await presswalasForArea(areaId, home)).find((p) => !p.full)
+  if (!best) return null
+  await sql`UPDATE households SET presswala_id = ${best.id}, linked_at = now() WHERE user_id = ${customerId}`
+  return best.id
+}
+
+/** When a presswala is approved, homes in his areas that were waiting get him straight away. */
+export async function linkWaitingHouseholds(presswalaId: number) {
+  const pw = await getPresswala(presswalaId)
+  if (!pw || !pw.verified) return 0
+  const room = Math.max(0, pw.capacity_homes - pw.linked_homes)
+  if (!room) return 0
+  const r = await sql`
+    UPDATE households SET presswala_id = ${presswalaId}, linked_at = now()
+    WHERE user_id IN (
+      SELECT h.user_id FROM households h JOIN users u ON u.id = h.user_id
+      WHERE h.presswala_id IS NULL AND u.active
+        AND h.area_id IN (SELECT area_id FROM presswala_areas WHERE presswala_id = ${presswalaId})
+      ORDER BY u.created_at LIMIT ${room})`
+  return r.count
 }

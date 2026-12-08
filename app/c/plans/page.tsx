@@ -14,7 +14,7 @@ export default async function Plans({ searchParams }: PageProps<'/c/plans'>) {
   const s = await requireRole('customer')
   const q = await searchParams
   const h = await getHousehold(s.uid)
-  if (!h?.presswala_id) redirect('/c/presswala')
+  if (!h?.presswala_id) redirect('/c')
   const [plans, sub, prices] = await Promise.all([
     sql<{ id: number; name: string; pieces_per_month: number; price: number; description: string }[]>`
       SELECT id, name, pieces_per_month, price, description FROM plans WHERE active ORDER BY price`,

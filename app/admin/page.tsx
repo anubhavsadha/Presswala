@@ -1,4 +1,6 @@
 import Link from 'next/link'
+import { setVerified } from '@/app/actions/admin'
+import { SubmitButton } from '@/components/SubmitButton'
 import { Card, PageHeader, Stat } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
 import { rupees } from '@/lib/billing'
@@ -36,9 +38,72 @@ export default async function AdminHome() {
       FROM areas a WHERE a.active ORDER BY unserved DESC, homes DESC`,
     getSettings(),
   ])
+  // The admin's to-do list: only things that need a person.
+  const [pending, missed] = await Promise.all([
+    sql<{ user_id: number; name: string; phone: string; areas: string; created_at: Date }[]>`
+      SELECT p.user_id, u.name, u.phone, u.created_at,
+        COALESCE((SELECT string_agg(a.name, ', ' ORDER BY a.name) FROM presswala_areas pa JOIN areas a ON a.id = pa.area_id
+                  WHERE pa.presswala_id = p.user_id), '') AS areas
+      FROM presswalas p JOIN users u ON u.id = p.user_id
+      WHERE NOT p.verified AND u.active ORDER BY u.created_at`,
+    sql<{ id: number; service_date: string; customer: string; customer_phone: string; presswala: string; presswala_phone: string }[]>`
+      SELECT o.id, o.service_date, c.name AS customer, c.phone AS customer_phone, p.name AS presswala, p.phone AS presswala_phone
+      FROM orders o JOIN users c ON c.id = o.customer_id JOIN users p ON p.id = o.presswala_id
+      WHERE o.status IN ('requested', 'accepted') AND o.service_date < ${today}
+        AND o.service_date >= ${addDays(today, -7)}
+      ORDER BY o.service_date DESC LIMIT 20`,
+  ])
+  const waiting = areaRows.filter((a) => a.unserved > 0)
+  const nothingToDo = !pending.length && !missed.length && !waiting.length
+
   return (
     <div className="space-y-5">
       <PageHeader title="Overview" />
+
+      <Card className={nothingToDo ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300'}>
+        <h2 className="mb-2 font-semibold">{nothingToDo ? '✓ Nothing needs you right now' : 'To do'}</h2>
+        {pending.length > 0 && (
+          <div className="mb-3">
+            <div className="mb-1 text-sm font-medium text-stone-600">Approve new presswalas ({pending.length})</div>
+            <ul className="divide-y divide-stone-100">
+              {pending.map((p) => (
+                <li key={p.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div className="min-w-0">
+                    <div className="font-medium">{p.name} <a href={`tel:${p.phone}`} className="text-sm font-normal text-brand-700">{p.phone}</a></div>
+                    <div className="text-xs text-stone-500">{p.areas || 'No areas'} · joined {p.created_at.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+                  </div>
+                  <form action={setVerified}>
+                    <input type="hidden" name="presswala_id" value={p.user_id} />
+                    <input type="hidden" name="verified" value="1" />
+                    <SubmitButton className="btn-primary px-4 py-1.5 text-sm" pendingText="…">Approve</SubmitButton>
+                  </form>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-stone-500">Call first to check ID and stall. Approving links waiting homes in his areas automatically.</p>
+          </div>
+        )}
+        {missed.length > 0 && (
+          <div className="mb-3">
+            <div className="mb-1 text-sm font-medium text-stone-600">Pickups that didn&apos;t happen ({missed.length})</div>
+            <ul className="divide-y divide-stone-100 text-sm">
+              {missed.map((m) => (
+                <li key={m.id} className="flex flex-wrap justify-between gap-2 py-1.5">
+                  <span>#{m.id} · {m.service_date} · {m.customer} <a href={`tel:${m.customer_phone}`} className="text-brand-700">call</a></span>
+                  <span className="text-stone-500">{m.presswala} <a href={`tel:${m.presswala_phone}`} className="text-brand-700">call</a></span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {waiting.length > 0 && (
+          <div>
+            <div className="mb-1 text-sm font-medium text-stone-600">Homes waiting for a presswala</div>
+            <p className="text-sm">{waiting.map((a) => `${a.name} (${a.unserved})`).join(' · ')}</p>
+            <p className="text-xs text-stone-500">Recruit a presswala there. They are linked automatically once approved.</p>
+          </div>
+        )}
+      </Card>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Households" value={k.homes} hint={k.unserved ? `${k.unserved} without presswala` : 'All served'} />
         <Stat label="Presswalas" value={k.presswalas} hint={k.pending ? <Link href="/admin/presswalas" className="text-amber-700 underline">{k.pending} awaiting approval</Link> : 'none pending'} />
@@ -56,7 +121,7 @@ export default async function AdminHome() {
                 <tr><th className="py-1">Area</th><th>Homes</th><th>Unserved</th><th>Presswalas</th><th>Free capacity</th></tr>
               </thead>
               <tbody>
-                {areaRows.map((a) => (
+                {areaRows.filter((a) => a.homes > 0 || a.presswalas > 0).map((a) => (
                   <tr key={a.id} className="border-t border-stone-100">
                     <td className="py-1.5 font-medium">{a.name}</td>
                     <td>{a.homes}</td>
@@ -68,7 +133,7 @@ export default async function AdminHome() {
               </tbody>
             </table>
           </div>
-          <p className="mt-2 text-xs text-stone-500">Red rows need a presswala recruited; amber means existing presswalas are nearly full.</p>
+          <p className="mt-2 text-xs text-stone-500">Areas with no homes or presswalas yet are hidden. Red rows need a presswala recruited; amber means presswalas there are nearly full.</p>
         </Card>
         <CommissionForm commissionPct={settings.commissionPct} subscriptionCommissionPct={settings.subscriptionCommissionPct} />
       </div>

@@ -28,8 +28,7 @@ export default async function OrderDetail({ params, searchParams }: PageProps<'/
 
   const steps = [
     { key: 'requested', label: o.pickup_mode === 'doorstep' ? `Pickup ${formatDate(o.service_date)}, ${slotLabel(o.pickup_slot)}` : `Drop at shop ${formatDate(o.service_date)}, ${slotLabel(o.pickup_slot)}`, at: o.created_at },
-    { key: 'picked_up', label: 'Collected & counted', at: o.picked_up_at },
-    { key: 'ready', label: 'Ironed', at: o.ready_at },
+    { key: 'picked_up', label: 'Picked up & counted', at: o.picked_up_at },
     { key: 'delivered', label: o.return_mode === 'doorstep' ? `Delivered (${formatDate(o.return_date)}, ${slotLabel(o.return_slot)})` : `Collected from shop (${formatDate(o.return_date)})`, at: o.delivered_at },
   ]
   const order = ['requested', 'accepted', 'picked_up', 'ready', 'delivered']
@@ -39,8 +38,8 @@ export default async function OrderDetail({ params, searchParams }: PageProps<'/
 
   return (
     <div className="space-y-4">
-      <PageHeader title={`Order #${o.id}`} back="/c/orders" action={<StatusBadge status={o.status} />} />
-      {q.booked && <Notice tone="green">Booked! {o.pw_name} will see it in his plan for the day.</Notice>}
+      <PageHeader title={`Order #${o.id}`} back="/c" action={<StatusBadge status={o.status} />} />
+      {q.already && <Notice>You already have a pickup that day. Here it is. You can change the time or cancel below.</Notice>}
 
       <Card>
         <ol className="space-y-3">
@@ -87,9 +86,9 @@ export default async function OrderDetail({ params, searchParams }: PageProps<'/
       </Card>
 
       {canEditReturn && (
-        <Card>
-          <h2 className="mb-2 font-semibold">When will you be home?</h2>
-          <form action={updateReturn} className="space-y-3">
+        <details className="card">
+          <summary className="cursor-pointer font-semibold">Change when you&apos;ll be home</summary>
+          <form action={updateReturn} className="mt-3 space-y-3">
             <input type="hidden" name="order_id" value={o.id} />
             <div className="grid grid-cols-2 gap-2">
               {([['doorstep', 'Deliver home'], ['self_collect', 'I will collect']] as const).map(([v, l]) => (
@@ -108,9 +107,9 @@ export default async function OrderDetail({ params, searchParams }: PageProps<'/
               ))}
             </div>
             <input type="date" name="return_date" defaultValue={o.return_date} min={todayIST() > o.service_date ? todayIST() : o.service_date} className="input" />
-            <SubmitButton className="btn-secondary w-full">Update return time</SubmitButton>
+            <SubmitButton className="btn-secondary w-full">Save</SubmitButton>
           </form>
-        </Card>
+        </details>
       )}
 
       {o.status === 'delivered' && (

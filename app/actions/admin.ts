@@ -2,7 +2,10 @@
 import { refresh } from 'next/cache'
 import { sql } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
+import { randomInt } from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import { money } from '@/lib/billing'
+import { linkWaitingHouseholds } from '@/lib/data'
 import type { FormState } from './auth'
 import { int, num, str } from './util'
 
@@ -26,8 +29,22 @@ export async function toggleArea(fd: FormData) {
 
 export async function setVerified(fd: FormData) {
   await requireRole('admin')
-  await sql`UPDATE presswalas SET verified = ${str(fd, 'verified') === '1'} WHERE user_id = ${int(fd, 'presswala_id')}`
+  const id = int(fd, 'presswala_id')
+  const verified = str(fd, 'verified') === '1'
+  await sql`UPDATE presswalas SET verified = ${verified} WHERE user_id = ${id}`
+  // Homes in his areas that had nobody get him straight away.
+  if (verified) await linkWaitingHouseholds(id)
   refresh()
+}
+
+/** For "I forgot my password": sets a fresh 6-digit password the admin reads out to the user. */
+export async function resetPassword(_: FormState, fd: FormData): Promise<FormState> {
+  await requireRole('admin')
+  const id = int(fd, 'user_id')
+  const temp = String(100000 + randomInt(900000))
+  const r = await sql`UPDATE users SET password_hash = ${await bcrypt.hash(temp, 10)} WHERE id = ${id} AND role <> 'admin'`
+  if (!r.count) return { error: 'User not found.' }
+  return { ok: temp }
 }
 
 export async function toggleUser(fd: FormData) {

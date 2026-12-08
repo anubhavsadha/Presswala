@@ -12,7 +12,7 @@ export const metadata = { title: 'Weekly schedule' }
 export default async function SchedulePage() {
   const s = await requireRole('customer')
   const h = await getHousehold(s.uid)
-  if (!h?.presswala_id) redirect('/c/presswala')
+  if (!h?.presswala_id) redirect('/c')
   const pw = await getPresswala(h.presswala_id)
   const [current] = await sql<{ weekdays: number[]; pickup_mode: string; pickup_slot: string; return_mode: string; return_slot: string; est_pieces: number }[]>`
     SELECT weekdays, pickup_mode, pickup_slot, return_mode, return_slot, est_pieces FROM schedules WHERE customer_id = ${s.uid} AND active`

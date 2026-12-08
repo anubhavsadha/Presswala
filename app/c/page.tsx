@@ -1,139 +1,176 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { nudge } from '@/app/actions/customer'
+import { reportPayment } from '@/app/actions/customer'
+import { QuickBook } from '@/components/QuickBook'
 import { SubmitButton } from '@/components/SubmitButton'
-import { Card, Notice, StatusBadge } from '@/components/ui'
+import { Card, Notice } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
 import { rupees, upiLink } from '@/lib/billing'
 import { slotLabel, WEEKDAYS } from '@/lib/constants'
-import { activeSubscription, balance, getHousehold, getPresswala, materializeSchedules } from '@/lib/data'
+import { activeSubscription, balance, getHousehold, getPresswala, materializeSchedules, suggestPickup } from '@/lib/data'
 import { formatDate, todayIST } from '@/lib/dates'
 import { sql } from '@/lib/db'
+
+type OpenOrder = {
+  id: number; status: string; service_date: string; pickup_slot: string; pickup_mode: string
+  return_date: string; return_slot: string; return_mode: string; total: number; est_pieces: number
+}
 
 export default async function CustomerHome({ searchParams }: PageProps<'/c'>) {
   const s = await requireRole('customer')
   const q = await searchParams
   const h = await getHousehold(s.uid)
   if (!h) redirect('/login')
-  if (!h.presswala_id) redirect('/c/presswala')
+  const first = s.name.split(' ')[0]
+
+  // Nobody serves this area yet: say so plainly, nothing for the customer to do.
+  if (!h.presswala_id) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-xl font-bold">Namaste, {first} 👋</h1>
+        <Card className="border-amber-200 bg-amber-50">
+          <div className="text-3xl">⏳</div>
+          <h2 className="mt-2 text-lg font-bold">No presswala in {h.area_name} yet</h2>
+          <p className="mt-1 text-sm text-stone-700">
+            You&apos;re on the list. As soon as a presswala in {h.area_name} joins Istrify, he is linked to your home
+            automatically and you can book. Nothing else to do.
+          </p>
+          <p className="mt-3 text-sm text-stone-600">
+            Know your colony presswala? Ask him to sign up at <b>istrify.in</b> as a presswala.
+          </p>
+        </Card>
+        <Link href="/c/account" className="block text-center text-sm text-stone-500 underline">Wrong society? Change it in Account</Link>
+      </div>
+    )
+  }
 
   await materializeSchedules({ customerId: s.uid })
-  const [pw, sub, bal, schedule, open] = await Promise.all([
+  const [pw, bal, sub, schedule, open, suggestion] = await Promise.all([
     getPresswala(h.presswala_id),
-    activeSubscription(s.uid),
     balance(s.uid, h.presswala_id),
-    sql<{ weekdays: number[]; pickup_slot: string; return_slot: string }[]>`
-      SELECT weekdays, pickup_slot, return_slot FROM schedules WHERE customer_id = ${s.uid} AND active`.then((r) => r[0]),
-    sql<{ id: number; status: string; service_date: string; pickup_slot: string; pickup_mode: string; return_date: string; return_slot: string; return_mode: string; est_pieces: number; total: number }[]>`
-      SELECT id, status, service_date, pickup_slot, pickup_mode, return_date, return_slot, return_mode, est_pieces, total
+    activeSubscription(s.uid),
+    sql<{ weekdays: number[] }[]>`SELECT weekdays FROM schedules WHERE customer_id = ${s.uid} AND active`.then((r) => r[0]),
+    sql<OpenOrder[]>`
+      SELECT id, status, service_date, pickup_slot, pickup_mode, return_date, return_slot, return_mode, total, est_pieces
       FROM orders WHERE customer_id = ${s.uid} AND status IN ('requested', 'accepted', 'picked_up', 'ready')
         AND (status IN ('picked_up', 'ready') OR service_date >= ${todayIST()})
-      ORDER BY service_date, pickup_slot LIMIT 5`,
+      ORDER BY CASE WHEN status IN ('picked_up', 'ready') THEN 0 ELSE 1 END, service_date, pickup_slot LIMIT 3`,
+    suggestPickup(s.uid, h.presswala_id, h.area_id),
   ])
-  if (!pw) redirect('/c/presswala')
+  if (!pw) redirect('/c/account')
+  const due = Math.max(0, bal.owed - bal.pending)
+  const hasUpcomingPickup = open.some((o) => o.status === 'requested' || o.status === 'accepted')
 
   return (
     <div className="space-y-4">
-      {q.subscribed && <Notice tone="green">Plan activated. Pay your presswala the plan amount from the Khata tab.</Notice>}
-      {q.nudge === 'full' && <Notice>Your presswala is fully booked for the next few days. Try booking a slot manually.</Notice>}
+      {q.booked && <Notice tone="green">✅ Booked. {pw.name.split(' ')[0]} will come at the time shown below.</Notice>}
+      {q.subscribed && <Notice tone="green">✅ Plan active. Pay {pw.name.split(' ')[0]} the plan amount below.</Notice>}
 
-      <Card className="bg-gradient-to-br from-brand-600 to-brand-700 text-white">
-        <div className="text-sm opacity-90">Namaste, {s.name.split(' ')[0]} 👋</div>
-        <div className="mt-1 text-lg font-bold">Need clothes ironed?</div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <form action={nudge}>
-            <SubmitButton className="btn w-full bg-white py-3 text-brand-700 hover:bg-brand-50" pendingText="Booking…">
-              🔔 Pick up soon
-            </SubmitButton>
-          </form>
-          <Link href="/c/book" className="btn w-full border border-white/40 py-3 text-white hover:bg-white/10">📅 Choose slot</Link>
-        </div>
-        <p className="mt-2 text-xs opacity-80">“Pick up soon” books the next best slot automatically, when {pw.name.split(' ')[0]} is already near you.</p>
-      </Card>
+      {open.map((o) => <OrderCard key={o.id} o={o} />)}
 
-      <section>
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="font-semibold">Upcoming</h2>
-          <Link href="/c/orders" className="text-sm text-brand-700">All orders</Link>
+      {!hasUpcomingPickup && (
+        <div className="rounded-2xl bg-gradient-to-br from-brand-600 to-brand-700 p-4 text-white shadow-sm">
+          <div className="mb-3 text-sm opacity-90">Namaste, {first} 👋 Need clothes ironed?</div>
+          {suggestion ? (
+            <QuickBook
+              date={suggestion.date}
+              slot={suggestion.slot}
+              returnSlot={suggestion.returnSlot}
+              dayLabel={formatDate(suggestion.date)}
+              slotLabel={slotLabel(suggestion.slot)}
+              returnLabel={`${formatDate(suggestion.date)}, ${slotLabel(suggestion.returnSlot)}`}
+              hint={suggestion.reason}
+            />
+          ) : (
+            <p className="rounded-xl bg-white/15 p-3 text-sm">
+              {pw.name.split(' ')[0]} is fully booked this week. <Link href="/c/book" className="font-semibold underline">See other times</Link>
+            </p>
+          )}
         </div>
-        {open.length === 0 ? (
-          <Card><p className="text-sm text-stone-500">Nothing scheduled. Book a pickup or set a weekly schedule.</p></Card>
+      )}
+      {hasUpcomingPickup && (
+        <Link href="/c/book" className="block text-center text-sm font-semibold text-brand-700">+ Book another day</Link>
+      )}
+
+      <Card>
+        {due > 0 ? (
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm text-stone-500">To pay {pw.name.split(' ')[0]}</div>
+              <div className="text-2xl font-bold">{rupees(due)}</div>
+            </div>
+            <div className="flex flex-col items-end gap-1">
+              {pw.upi_id ? (
+                <a href={upiLink(pw.upi_id, pw.name, due, 'Istrify')} className="btn-primary px-4">Pay by UPI</a>
+              ) : (
+                <span className="text-xs text-stone-500">Pay in cash</span>
+              )}
+              <form action={reportPayment}>
+                <input type="hidden" name="amount" value={due} />
+                <input type="hidden" name="method" value="upi" />
+                <SubmitButton className="text-xs font-medium text-stone-500 underline" pendingText="Saving…">I&apos;ve already paid</SubmitButton>
+              </form>
+            </div>
+          </div>
         ) : (
-          <div className="space-y-2">
-            {open.map((o) => (
-              <Link key={o.id} href={`/c/orders/${o.id}`} className="card flex items-center justify-between gap-3 hover:border-brand-200">
-                <div className="min-w-0">
-                  <div className="font-medium">
-                    {o.status === 'picked_up' || o.status === 'ready'
-                      ? `Back ${formatDate(o.return_date)}, ${o.return_mode === 'doorstep' ? slotLabel(o.return_slot) : 'collect from shop'}`
-                      : `${o.pickup_mode === 'doorstep' ? 'Pickup' : 'Drop at shop'} ${formatDate(o.service_date)}, ${slotLabel(o.pickup_slot)}`}
-                  </div>
-                  <div className="text-xs text-stone-500">Order #{o.id} · ~{o.est_pieces} pcs{o.total ? ` · ${rupees(o.total)}` : ''}</div>
-                </div>
-                <StatusBadge status={o.status} />
-              </Link>
-            ))}
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-emerald-700">✓ Nothing to pay</span>
+            {bal.pending > 0 && <span className="text-xs text-amber-700">{rupees(bal.pending)} being confirmed</span>}
+            <Link href="/c/khata" className="text-sm text-stone-500 underline">History</Link>
           </div>
         )}
-      </section>
+        {due > 0 && <Link href="/c/khata" className="mt-2 block text-xs text-stone-500 underline">See history</Link>}
+      </Card>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Card>
-          <div className="text-xs font-medium uppercase text-stone-500">Your presswala</div>
-          <div className="mt-1 font-semibold">{pw.name}</div>
-          <div className="text-sm text-stone-500">{pw.shop_name}{pw.shop_address && ` · ${pw.shop_address}`}</div>
-          <div className="mt-1 text-sm">
-            {pw.rating_count ? `★ ${(pw.rating_sum / pw.rating_count).toFixed(1)} (${pw.rating_count})` : 'New'} ·{' '}
-            <a href={`tel:${pw.phone}`} className="text-brand-700">Call</a>
-          </div>
-          <Link href="/c/presswala" className="mt-2 inline-block text-xs text-stone-500 underline">Change presswala</Link>
-        </Card>
-
-        <Card>
-          <div className="text-xs font-medium uppercase text-stone-500">Khata balance</div>
-          <div className={`mt-1 text-2xl font-bold ${bal.owed > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-            {bal.owed > 0 ? rupees(bal.owed) : bal.owed < 0 ? `${rupees(-bal.owed)} advance` : 'All clear'}
-          </div>
-          {bal.pending > 0 && <div className="text-xs text-amber-700">{rupees(bal.pending)} waiting for confirmation</div>}
-          <div className="mt-2 flex gap-2">
-            {bal.owed > 0 && pw.upi_id && (
-              <a href={upiLink(pw.upi_id, pw.name, bal.owed, 'Istrify khata')} className="btn-primary px-3 py-1.5 text-xs">Pay by UPI</a>
-            )}
-            <Link href="/c/khata" className="btn-secondary px-3 py-1.5 text-xs">View khata</Link>
-          </div>
-        </Card>
-
-        <Card>
-          <div className="text-xs font-medium uppercase text-stone-500">Weekly schedule</div>
-          {schedule ? (
-            <>
-              <div className="mt-1 font-semibold">{schedule.weekdays.map((d) => WEEKDAYS[d]).join(', ')}</div>
-              <div className="text-sm text-stone-500">Pickup {slotLabel(schedule.pickup_slot)} · back {slotLabel(schedule.return_slot)}</div>
-            </>
-          ) : (
-            <p className="mt-1 text-sm text-stone-500">Set it once and your presswala comes on fixed days, no booking needed.</p>
-          )}
-          <Link href="/c/schedule" className="mt-2 inline-block text-sm font-medium text-brand-700">{schedule ? 'Edit' : 'Set schedule'} →</Link>
-        </Card>
-
-        <Card>
-          <div className="text-xs font-medium uppercase text-stone-500">Monthly plan</div>
-          {sub ? (
-            <>
-              <div className="mt-1 font-semibold">{sub.plan_name}: {sub.pieces_total - sub.pieces_used} of {sub.pieces_total} pieces left</div>
-              <div className="mt-2 h-2 rounded-full bg-stone-100">
-                <div className="h-2 rounded-full bg-brand-500" style={{ width: `${Math.min(100, (sub.pieces_used / sub.pieces_total) * 100)}%` }} />
-              </div>
-              <div className="mt-1 text-xs text-stone-500">Valid till {formatDate(sub.end_date)}</div>
-            </>
-          ) : (
-            <>
-              <p className="mt-1 text-sm text-stone-500">Save on regular clothes with a prepaid monthly plan, from ₹5 a piece.</p>
-              <Link href="/c/plans" className="mt-2 inline-block text-sm font-medium text-brand-700">See plans →</Link>
-            </>
-          )}
-        </Card>
+      <div className="grid grid-cols-2 gap-3">
+        <Link href="/c/schedule" className="card p-3 hover:border-brand-200">
+          <div className="text-xs font-medium text-stone-500">Repeat weekly</div>
+          <div className="mt-0.5 font-semibold">{schedule ? schedule.weekdays.map((d) => WEEKDAYS[d]).join(', ') : 'Set days →'}</div>
+        </Link>
+        <Link href="/c/plans" className="card p-3 hover:border-brand-200">
+          <div className="text-xs font-medium text-stone-500">Monthly plan</div>
+          <div className="mt-0.5 font-semibold">{sub ? `${sub.pieces_total - sub.pieces_used} pcs left` : 'Pay less per piece →'}</div>
+        </Link>
       </div>
+
+      <p className="text-center text-xs text-stone-500">
+        Your presswala: <b>{pw.name}</b> · <a href={`tel:${pw.phone}`} className="text-brand-700">Call</a>
+      </p>
     </div>
+  )
+}
+
+function OrderCard({ o }: { o: OpenOrder }) {
+  const withPresswala = o.status === 'picked_up' || o.status === 'ready'
+  const step = withPresswala ? 1 : 0
+  const title = withPresswala
+    ? o.return_mode === 'doorstep'
+      ? `Clothes back ${formatDate(o.return_date)}, ${slotLabel(o.return_slot)}`
+      : `Ready to collect ${formatDate(o.return_date)}`
+    : o.pickup_mode === 'doorstep'
+      ? `Pickup ${formatDate(o.service_date)}, ${slotLabel(o.pickup_slot)}`
+      : `Drop at stall ${formatDate(o.service_date)}, ${slotLabel(o.pickup_slot)}`
+  return (
+    <Link href={`/c/orders/${o.id}`} className="card block border-brand-200 hover:border-brand-400">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-brand-700">{withPresswala ? 'Being ironed' : 'Booked ✓'}</div>
+          <div className="mt-0.5 text-lg font-bold leading-snug">{title}</div>
+          {!withPresswala && (
+            <div className="text-sm text-stone-500">Back {formatDate(o.return_date)}, {slotLabel(o.return_slot)}</div>
+          )}
+          {withPresswala && o.total > 0 && <div className="text-sm text-stone-500">{o.est_pieces} clothes · {rupees(o.total)}</div>}
+        </div>
+        <span className="text-sm text-stone-400">›</span>
+      </div>
+      <div className="mt-3 flex items-center gap-1">
+        {['Booked', 'Picked up', 'Delivered'].map((label, i) => (
+          <div key={label} className="flex flex-1 flex-col gap-1">
+            <div className={`h-1.5 rounded-full ${i <= step ? 'bg-brand-500' : 'bg-stone-200'}`} />
+            <span className={`text-[11px] ${i <= step ? 'font-semibold text-brand-700' : 'text-stone-400'}`}>{label}</span>
+          </div>
+        ))}
+      </div>
+    </Link>
   )
 }

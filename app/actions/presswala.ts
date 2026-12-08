@@ -4,19 +4,10 @@ import { redirect } from 'next/navigation'
 import { sql } from '@/lib/db'
 import { requireRole } from '@/lib/auth'
 import { computeBill, money } from '@/lib/billing'
-import { getSettings, priceList } from '@/lib/data'
+import { balance, getSettings, priceList } from '@/lib/data'
 import { todayIST } from '@/lib/dates'
 import type { FormState } from './auth'
 import { int, num, str } from './util'
-
-export async function acceptOrders(fd: FormData) {
-  const s = await requireRole('presswala')
-  const ids = fd.getAll('order_id').map(Number).filter(Boolean)
-  await sql`
-    UPDATE orders SET status = 'accepted'
-    WHERE presswala_id = ${s.uid} AND status = 'requested' AND id = ANY(${ids}::bigint[])`
-  refresh()
-}
 
 export async function declineOrder(fd: FormData) {
   const s = await requireRole('presswala')
@@ -87,27 +78,26 @@ export async function recordPickup(_: FormState, fd: FormData): Promise<FormStat
     return 'ok'
   })
   if (result === 'missing') return { error: 'Order not found or already delivered.' }
-  refresh()
-  return { ok: 'Saved. Bill added to khata.' }
+  redirect(str(fd, 'back') === 'order' ? `/p/orders/${orderId}?saved=1` : '/p?saved=1')
 }
 
-export async function setStatus(fd: FormData) {
+/** "Delivered", optionally with the customer paying their whole balance there and then. */
+export async function deliverOrder(fd: FormData) {
   const s = await requireRole('presswala')
   const id = int(fd, 'order_id')
-  const to = str(fd, 'status')
-  if (to === 'ready') {
-    await sql`UPDATE orders SET status = 'ready', ready_at = now() WHERE id = ${id} AND presswala_id = ${s.uid} AND status = 'picked_up'`
-  } else if (to === 'delivered') {
-    await sql`
-      UPDATE orders SET status = 'delivered', delivered_at = now(), ready_at = COALESCE(ready_at, now())
-      WHERE id = ${id} AND presswala_id = ${s.uid} AND status IN ('picked_up', 'ready')`
+  const paid = str(fd, 'paid')
+  const [o] = await sql<{ customer_id: number }[]>`
+    UPDATE orders SET status = 'delivered', delivered_at = now(), ready_at = COALESCE(ready_at, now())
+    WHERE id = ${id} AND presswala_id = ${s.uid} AND status IN ('picked_up', 'ready')
+    RETURNING customer_id`
+  if (o && (paid === 'cash' || paid === 'upi')) {
+    const bal = await balance(o.customer_id, s.uid)
+    if (bal.owed > 0) {
+      await sql`
+        INSERT INTO ledger_entries (customer_id, presswala_id, kind, amount, method, note, created_by)
+        VALUES (${o.customer_id}, ${s.uid}, 'payment', ${money(bal.owed)}, ${paid}, 'Paid at delivery', ${s.uid})`
+    }
   }
-  refresh()
-}
-
-export async function markAllReady() {
-  const s = await requireRole('presswala')
-  await sql`UPDATE orders SET status = 'ready', ready_at = now() WHERE presswala_id = ${s.uid} AND status = 'picked_up'`
   refresh()
 }
 
@@ -190,9 +180,4 @@ export async function updatePrices(_: FormState, fd: FormData): Promise<FormStat
   }
   refresh()
   return { ok: 'Rates saved.' }
-}
-
-export async function goToDate(fd: FormData) {
-  await requireRole('presswala')
-  redirect(`/p?date=${encodeURIComponent(str(fd, 'date'))}`)
 }

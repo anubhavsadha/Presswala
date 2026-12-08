@@ -1,4 +1,5 @@
 import { toggleUser } from '@/app/actions/admin'
+import { ResetPassword } from '@/components/ResetPassword'
 import { SubmitButton } from '@/components/SubmitButton'
 import { Badge, Card, PageHeader } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
@@ -36,10 +37,13 @@ export default async function AdminCustomers({ searchParams }: PageProps<'/admin
                   <td>{r.pw_name ?? <Badge tone="amber">None</Badge>}</td>
                   <td>{r.orders}</td>
                   <td className="text-right">
-                    <form action={toggleUser}>
-                      <input type="hidden" name="user_id" value={r.user_id} />
-                      <SubmitButton className="btn-ghost px-2 py-1 text-xs">{r.active ? 'Disable' : 'Enable'}</SubmitButton>
-                    </form>
+                    <div className="flex items-center justify-end gap-1">
+                      <ResetPassword userId={r.user_id} phone={r.phone} />
+                      <form action={toggleUser}>
+                        <input type="hidden" name="user_id" value={r.user_id} />
+                        <SubmitButton className="btn-ghost px-2 py-1 text-xs">{r.active ? 'Disable' : 'Enable'}</SubmitButton>
+                      </form>
+                    </div>
                   </td>
                 </tr>
               ))}

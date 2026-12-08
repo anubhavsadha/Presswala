@@ -9,7 +9,6 @@ export default async function PresswalaLayout({ children }: LayoutProps<'/p'>) {
       userName={s.name}
       nav={[
         { href: '/p', label: 'Today', icon: '🗺️', exact: true },
-        { href: '/p/orders', label: 'Orders', icon: '🧺' },
         { href: '/p/customers', label: 'Customers', icon: '👥' },
         { href: '/p/earnings', label: 'Earnings', icon: '💰' },
         { href: '/p/settings', label: 'Settings', icon: '⚙️' },

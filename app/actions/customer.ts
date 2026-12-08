@@ -7,7 +7,7 @@ import { PICKUP_SLOTS, RETURN_SLOTS } from '@/lib/constants'
 import { addDays, isValidDate, todayIST, weekday } from '@/lib/dates'
 import { money } from '@/lib/billing'
 import {
-  activeSubscription, bestSlotToday, getHousehold, getPresswala, getSettings, materializeSchedules,
+  activeSubscription, autoAssignPresswala, getHousehold, getPresswala, getSettings, materializeSchedules,
   presswalasForArea, servesArea, slotAdvice,
 } from '@/lib/data'
 import type { FormState } from './auth'
@@ -28,7 +28,7 @@ export async function choosePresswala(fd: FormData) {
   const pid = int(fd, 'presswala_id')
   const options = await presswalasForArea(h.area_id, null)
   const pick = options.find((p) => p.id === pid)
-  if (!pick || (pick.full && h.presswala_id !== pid)) redirect('/c/presswala?error=unavailable')
+  if (!pick || (pick.full && h.presswala_id !== pid)) redirect('/c/account?error=unavailable')
 
   await sql.begin(async (tx) => {
     await tx`UPDATE households SET presswala_id = ${pid}, linked_at = now() WHERE user_id = ${s.uid}`
@@ -38,85 +38,52 @@ export async function choosePresswala(fd: FormData) {
       UPDATE orders SET status = 'cancelled', cancelled_at = now()
       WHERE customer_id = ${s.uid} AND presswala_id <> ${pid} AND status IN ('requested', 'accepted')`
   })
-  redirect('/c')
+  redirect('/c/account?changed=1')
 }
 
 export async function bookPickup(_: FormState, fd: FormData): Promise<FormState> {
   const { s, h } = await linkedHousehold()
-  if (!h.presswala_id) return { error: 'Choose your presswala first.' }
+  if (!h.presswala_id) return { error: 'No presswala serves your area yet. We will message you as soon as one joins.' }
   const pw = await getPresswala(h.presswala_id)
-  if (!pw) return { error: 'Your presswala is unavailable. Choose another.' }
+  if (!pw) return { error: 'Your presswala is unavailable. Choose another in Account.' }
 
   const date = str(fd, 'service_date')
   const pickupMode = str(fd, 'pickup_mode') === 'self_drop' ? 'self_drop' : 'doorstep'
   const pickupSlot = str(fd, 'pickup_slot')
   const returnMode = str(fd, 'return_mode') === 'self_collect' ? 'self_collect' : 'doorstep'
-  const returnSlot = str(fd, 'return_slot')
+  const returnSlot = str(fd, 'return_slot') || '18-20'
   const returnNextDay = str(fd, 'return_day') === 'next'
-  const est = Math.max(1, Math.min(200, int(fd, 'est_pieces', 10)))
 
   const today = todayIST()
-  if (!isValidDate(date) || date < today || date > addDays(today, 14)) return { error: 'Pick a date within the next two weeks.' }
-  if (!pw.working_days.includes(weekday(date))) return { error: 'Your presswala is closed on that day. Pick another day.' }
-  if (!pickupIds.includes(pickupSlot)) return { error: 'Pick a time slot.' }
-  if (!returnIds.includes(returnSlot)) return { error: 'Pick when you will be home to receive clothes.' }
+  if (!isValidDate(date) || date < today || date > addDays(today, 14)) return { error: 'Pick a day in the next two weeks.' }
+  if (!pw.working_days.includes(weekday(date))) return { error: `${pw.name.split(' ')[0]} is off that day. Pick another day.` }
+  if (!pickupIds.includes(pickupSlot)) return { error: 'Pick a pickup time.' }
+  if (!returnIds.includes(returnSlot)) return { error: 'Pick when you will be home.' }
 
   if (pickupMode === 'doorstep') {
     const advice = await slotAdvice(pw.user_id, date, h.area_id)
-    if (advice.find((a) => a.slot === pickupSlot)?.full) return { error: 'That slot just filled up or has passed. Pick another.' }
+    if (advice.find((a) => a.slot === pickupSlot)?.full) return { error: 'That time just filled up. Pick another time.' }
   }
-  const [dupe] = await sql`
+  const [dupe] = await sql<{ id: number }[]>`
     SELECT id FROM orders WHERE customer_id = ${s.uid} AND service_date = ${date} AND status IN ('requested', 'accepted')`
-  if (dupe) return { error: 'You already have a pickup that day. Edit or cancel it from Orders.' }
+  if (dupe) redirect(`/c/orders/${dupe.id}?already=1`)
 
   let returnDate = returnNextDay ? addDays(date, 1) : date
   // Ironing needs a few hours; a late pickup can't come back the same evening.
   if (!returnNextDay && pickupSlot === '11-13' && returnSlot === '16-18') returnDate = addDays(date, 1)
 
-  const [o] = await sql<{ id: number }[]>`
+  // The presswala counts the clothes at pickup; the estimate only helps him plan his day.
+  const [last] = await sql<{ est_pieces: number }[]>`
+    SELECT est_pieces FROM orders WHERE customer_id = ${s.uid} AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1`
+  const est = Math.max(1, Math.min(200, int(fd, 'est_pieces', last?.est_pieces || 10)))
+
+  // Bookings are confirmed straight away: slot capacity is already enforced above.
+  await sql`
     INSERT INTO orders (customer_id, presswala_id, area_id, source, service_date, pickup_mode, pickup_slot,
                         return_mode, return_date, return_slot, est_pieces, notes, status)
     VALUES (${s.uid}, ${pw.user_id}, ${h.area_id}, 'booking', ${date}, ${pickupMode}, ${pickupSlot},
-            ${returnMode}, ${returnDate}, ${returnSlot}, ${est}, ${str(fd, 'notes', 300)}, 'requested')
-    RETURNING id`
-  redirect(`/c/orders/${o.id}?booked=1`)
-}
-
-/** One-tap "please pick up today": picks the best open slot automatically. */
-export async function nudge() {
-  const { s, h } = await linkedHousehold()
-  if (!h.presswala_id) redirect('/c/presswala')
-  const pw = await getPresswala(h.presswala_id)
-  if (!pw) redirect('/c/presswala')
-
-  let date = todayIST()
-  let slot = pw.working_days.includes(weekday(date)) ? await bestSlotToday(pw.user_id, h.area_id) : null
-  if (!slot) {
-    // Nothing left today: first working day after, best slot.
-    for (let i = 1; i <= 7 && !slot; i++) {
-      const d = addDays(todayIST(), i)
-      if (!pw.working_days.includes(weekday(d))) continue
-      const advice = await slotAdvice(pw.user_id, d, h.area_id)
-      slot = advice.find((a) => a.recommended)?.slot ?? null
-      if (slot) date = d
-    }
-  }
-  if (!slot) redirect('/c?nudge=full')
-
-  const [existing] = await sql<{ id: number }[]>`
-    SELECT id FROM orders WHERE customer_id = ${s.uid} AND service_date = ${date} AND status IN ('requested', 'accepted')`
-  if (existing) redirect(`/c/orders/${existing.id}`)
-
-  const [last] = await sql<{ est_pieces: number; return_slot: string }[]>`
-    SELECT est_pieces, return_slot FROM orders WHERE customer_id = ${s.uid} ORDER BY created_at DESC LIMIT 1`
-  const [o] = await sql<{ id: number }[]>`
-    INSERT INTO orders (customer_id, presswala_id, area_id, source, service_date, pickup_mode, pickup_slot,
-                        return_mode, return_date, return_slot, est_pieces, status)
-    VALUES (${s.uid}, ${pw.user_id}, ${h.area_id}, 'nudge', ${date}, 'doorstep', ${slot},
-            'doorstep', ${slot === '11-13' ? addDays(date, 1) : date}, ${last?.return_slot ?? '18-20'},
-            ${last?.est_pieces ?? 10}, 'requested')
-    RETURNING id`
-  redirect(`/c/orders/${o.id}?booked=1`)
+            ${returnMode}, ${returnDate}, ${returnSlot}, ${est}, ${str(fd, 'notes', 300)}, 'accepted')`
+  redirect('/c?booked=1')
 }
 
 export async function cancelOrder(fd: FormData) {
@@ -213,7 +180,7 @@ export async function reportPayment(fd: FormData) {
 
 export async function subscribe(fd: FormData) {
   const { s, h } = await linkedHousehold()
-  if (!h.presswala_id) redirect('/c/presswala')
+  if (!h.presswala_id) redirect('/c/account')
   if (await activeSubscription(s.uid)) redirect('/c/plans?error=active')
   const [plan] = await sql<{ id: number; name: string; price: number; pieces_per_month: number }[]>`
     SELECT * FROM plans WHERE id = ${int(fd, 'plan_id')} AND active`
@@ -249,7 +216,10 @@ export async function updateProfile(_: FormState, fd: FormData): Promise<FormSta
     WHERE user_id = ${s.uid}`
   const name = str(fd, 'name')
   if (name.length >= 2) await sql`UPDATE users SET name = ${name} WHERE id = ${s.uid}`
-  if (!keepPresswala && h.presswala_id) redirect('/c/presswala?moved=1')
+  if (!keepPresswala) {
+    const assigned = await autoAssignPresswala(s.uid, areaId, null)
+    if (h.presswala_id || assigned) redirect('/c/account?moved=1')
+  }
   refresh()
   return { ok: 'Saved.' }
 }

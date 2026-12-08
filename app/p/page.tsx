@@ -1,13 +1,14 @@
 import Link from 'next/link'
-import { acceptOrders, goToDate, markAllReady, setStatus } from '@/app/actions/presswala'
+import { deliverOrder } from '@/app/actions/presswala'
 import { SubmitButton } from '@/components/SubmitButton'
-import { Card, Empty, Notice, PageHeader, Stat, StatusBadge } from '@/components/ui'
+import { Card, Empty, Notice } from '@/components/ui'
 import { requireRole } from '@/lib/auth'
 import { rupees } from '@/lib/billing'
 import { slotLabel, WEEKDAYS } from '@/lib/constants'
 import { dayPlan, materializeSchedules, weekForecast, type StopOrder } from '@/lib/data'
 import { addDays, formatDate, isValidDate, todayIST, weekday } from '@/lib/dates'
-import { forecastLoad, mapsLinks, type PlannedRoute, type RouteStop } from '@/lib/optimize'
+import { sql } from '@/lib/db'
+import { mapsLinks, type PlannedRoute, type RouteStop } from '@/lib/optimize'
 
 export const metadata = { title: 'Today' }
 
@@ -15,176 +16,172 @@ export default async function PresswalaToday({ searchParams }: PageProps<'/p'>) 
   const s = await requireRole('presswala')
   const q = await searchParams
   const date = typeof q.date === 'string' && isValidDate(q.date) ? q.date : todayIST()
+  const isToday = date === todayIST()
   await materializeSchedules({ presswalaId: s.uid })
-  const [plan, week] = await Promise.all([dayPlan(s.uid, date), weekForecast(s.uid)])
+  const [plan, week, [done]] = await Promise.all([
+    dayPlan(s.uid, date),
+    weekForecast(s.uid),
+    sql<{ picked: number; delivered: number }[]>`
+      SELECT count(*) FILTER (WHERE picked_up_at::date = ${date}::date)::int AS picked,
+             count(*) FILTER (WHERE delivered_at::date = ${date}::date)::int AS delivered
+      FROM orders WHERE presswala_id = ${s.uid}`,
+  ])
   const pw = plan.presswala!
-  const forecast = forecastLoad(week, pw.daily_piece_capacity)
-  const newRequests = [...plan.morning.stops, ...plan.selfDrops].filter((o) => o.status === 'requested')
-  const saved = Math.max(0, plan.morning.naiveKm - plan.morning.totalKm) + Math.max(0, plan.evening.naiveKm - plan.evening.totalKm)
-  const readyCount = plan.inShop.filter((o) => o.status === 'picked_up').length +
-    plan.evening.stops.filter((o) => o.status === 'picked_up').length
+
+  // What each drop customer owes, so "Delivered + paid" can show the exact amount.
+  const dropIds = [...plan.evening.stops, ...plan.selfCollects].map((o) => o.customer_id)
+  const owedRows = dropIds.length ? await sql<{ customer_id: number; owed: number }[]>`
+    SELECT customer_id, COALESCE(sum(CASE WHEN kind = 'charge' THEN amount WHEN confirmed THEN -amount ELSE 0 END), 0)::float AS owed
+    FROM ledger_entries WHERE presswala_id = ${s.uid} AND customer_id = ANY(${dropIds}::bigint[]) GROUP BY customer_id` : []
+  const owed = new Map(owedRows.map((r) => [r.customer_id, Math.max(0, Math.round(r.owed))]))
+
+  const pickups = plan.morning.stops.length + plan.selfDrops.length
+  const drops = plan.evening.stops.length + plan.selfCollects.length
+  const maxLoad = Math.max(pw.daily_piece_capacity, ...week.map((d) => d.pieces), 1)
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        title={`${formatDate(date)}'s plan`}
-        subtitle="आज का काम: पहले उठाना, शाम को देना"
-        action={
-          <form action={goToDate} className="flex gap-1">
-            <input type="date" name="date" defaultValue={date} className="input w-40 py-1.5 text-sm" />
-            <button className="btn-secondary px-2 py-1.5 text-sm">Go</button>
-          </form>
-        }
-      />
-      {!pw.verified && <Notice>Your profile is waiting for verification. Customers will see you once our team approves it.</Notice>}
-      {!pw.lat && <Notice tone="sky">Add your stall location in <Link href="/p/settings" className="underline">Settings</Link> so routes start from your stall.</Notice>}
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Pickups · उठाना" value={plan.morning.stops.length + plan.selfDrops.length} hint={`~${plan.estPieces} clothes`} />
-        <Stat label="Drops · देना" value={plan.evening.stops.length + plan.selfCollects.length} />
-        <Stat label="Walking route" value={`${(plan.morning.totalKm + plan.evening.totalKm).toFixed(1)} km`} hint={saved > 0.05 ? `${saved.toFixed(1)} km saved vs booking order` : 'Optimised'} />
-        <Stat label="In shop" value={plan.inShop.length} hint="for other days" />
+      <div className="flex items-center justify-between gap-2">
+        <Link href={`/p?date=${addDays(date, -1)}`} className="btn-ghost px-3" aria-label="Previous day">‹</Link>
+        <div className="text-center">
+          <h1 className="text-xl font-bold">{formatDate(date)}</h1>
+          <p className="text-sm text-stone-500">{pickups} pickup{pickups === 1 ? '' : 's'} · {drops} drop{drops === 1 ? '' : 's'}{plan.estPieces ? ` · ~${plan.estPieces} clothes` : ''}</p>
+        </div>
+        <Link href={`/p?date=${addDays(date, 1)}`} className="btn-ghost px-3" aria-label="Next day">›</Link>
       </div>
 
-      {newRequests.length > 0 && (
-        <Card className="border-amber-300 bg-amber-50">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="font-semibold">{newRequests.length} new request{newRequests.length > 1 ? 's' : ''} · नए ऑर्डर</div>
-              <div className="text-sm text-stone-600">Accept so customers know you are coming.</div>
-            </div>
-            <form action={acceptOrders}>
-              {newRequests.map((o) => <input key={o.id} type="hidden" name="order_id" value={o.id} />)}
-              <SubmitButton className="btn-primary">Accept all</SubmitButton>
-            </form>
-          </div>
-        </Card>
+      {!pw.verified && (
+        <Notice>⏳ Istrify is verifying your account (usually the same day). Homes can book you after that. Meanwhile, check your rates in Settings.</Notice>
+      )}
+      {q.saved && <Notice tone="green">✓ Saved. Bill added to the customer&apos;s khata.</Notice>}
+      {isToday && (done.picked > 0 || done.delivered > 0) && (
+        <p className="text-center text-sm text-emerald-700">✓ Done today: {done.picked} picked up · {done.delivered} delivered</p>
       )}
 
-      <RouteSection title="Morning pickups · सुबह उठाना" route={plan.morning} start={plan.start} kind="pickup" />
+      <Route title="Pickups · उठाना" hint="Morning, in the best order" route={plan.morning} start={plan.start} kind="pickup" owed={owed} />
 
       {plan.selfDrops.length > 0 && (
         <section>
-          <h2 className="mb-2 font-semibold">Customers dropping at your stall</h2>
-          <div className="space-y-2">{plan.selfDrops.map((o) => <StopCard key={o.id} o={o} kind="pickup" />)}</div>
+          <h2 className="mb-2 font-semibold">Dropping at your stall</h2>
+          <div className="space-y-2">{plan.selfDrops.map((o) => <Stop key={o.id} o={o} kind="pickup" owed={owed} />)}</div>
         </section>
       )}
 
-      {readyCount > 0 && (
-        <form action={markAllReady}>
-          <SubmitButton className="btn-secondary w-full">✓ Mark all collected clothes as ironed ({readyCount}) · सब तैयार</SubmitButton>
-        </form>
-      )}
-
-      <RouteSection title="Evening drops · शाम को देना" route={plan.evening} start={plan.start} kind="drop" />
+      <Route title="Drops · देना" hint="Evening, in the best order" route={plan.evening} start={plan.start} kind="drop" owed={owed} />
 
       {plan.selfCollects.length > 0 && (
         <section>
-          <h2 className="mb-2 font-semibold">Customers collecting from your stall</h2>
-          <div className="space-y-2">{plan.selfCollects.map((o) => <StopCard key={o.id} o={o} kind="drop" />)}</div>
+          <h2 className="mb-2 font-semibold">Collecting from your stall</h2>
+          <div className="space-y-2">{plan.selfCollects.map((o) => <Stop key={o.id} o={o} kind="drop" owed={owed} />)}</div>
         </section>
       )}
 
-      <section>
-        <h2 className="mb-2 font-semibold">Next 7 days · अगले 7 दिन</h2>
-        <Card>
-          <div className="flex items-end gap-2">
-            {forecast.map((d) => {
-              const pct = Math.min(100, (d.pieces / Math.max(pw.daily_piece_capacity, 1)) * 100)
-              return (
-                <Link key={d.date} href={`/p?date=${d.date}`} className="flex flex-1 flex-col items-center gap-1">
-                  <span className="text-xs font-semibold">{d.pieces}</span>
-                  <div className="flex h-24 w-full items-end rounded-md bg-stone-100">
-                    <div className={`w-full rounded-md ${d.overCapacity ? 'bg-red-500' : 'bg-brand-500'}`} style={{ height: `${Math.max(pct, 3)}%` }} />
-                  </div>
-                  <span className={`text-xs ${d.date === date ? 'font-bold text-brand-700' : 'text-stone-500'}`}>{WEEKDAYS[weekday(d.date)]}</span>
-                </Link>
-              )
-            })}
-          </div>
-          <p className="mt-2 text-xs text-stone-500">
-            Expected clothes per day from bookings and weekly schedules. Your daily capacity is {pw.daily_piece_capacity}.
-            {forecast.some((d) => d.overCapacity) && ' Red days are over capacity: consider getting help or pausing new customers.'}
-          </p>
-        </Card>
-      </section>
+      {plan.inShop.length > 0 && (
+        <p className="text-center text-sm text-stone-500">
+          {plan.inShop.length} more order{plan.inShop.length > 1 ? 's' : ''} at your stall for later days.{' '}
+          <Link href="/p/orders?f=shop" className="text-brand-700 underline">See</Link>
+        </p>
+      )}
 
-      <div className="flex justify-between text-sm">
-        <Link href={`/p?date=${addDays(date, -1)}`} className="text-brand-700">← {formatDate(addDays(date, -1))}</Link>
-        <Link href={`/p?date=${addDays(date, 1)}`} className="text-brand-700">{formatDate(addDays(date, 1))} →</Link>
-      </div>
+      <Card>
+        <div className="mb-2 text-sm font-semibold">Next 7 days · अगले 7 दिन</div>
+        <div className="flex items-end gap-1.5">
+          {week.map((d) => (
+            <Link key={d.date} href={`/p?date=${d.date}`} className="flex flex-1 flex-col items-center gap-1">
+              <span className="text-[11px] text-stone-500">{d.pieces}</span>
+              <div className="flex h-16 w-full items-end rounded bg-stone-100">
+                <div className={`w-full rounded ${d.pieces > pw.daily_piece_capacity ? 'bg-red-500' : 'bg-brand-500'}`}
+                  style={{ height: `${Math.max(4, (d.pieces / maxLoad) * 100)}%` }} />
+              </div>
+              <span className={`text-[11px] ${d.date === date ? 'font-bold text-brand-700' : 'text-stone-500'}`}>{WEEKDAYS[weekday(d.date)]}</span>
+            </Link>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-stone-500">Clothes expected per day. Red = more than your {pw.daily_piece_capacity}/day.</p>
+      </Card>
     </div>
   )
 }
 
-function RouteSection({ title, route, start, kind }: {
-  title: string; route: PlannedRoute<StopOrder & RouteStop>; start: { lat: number; lng: number } | null; kind: 'pickup' | 'drop'
+function Route({ title, hint, route, start, kind, owed }: {
+  title: string; hint: string; route: PlannedRoute<StopOrder & RouteStop>; start: { lat: number; lng: number } | null
+  kind: 'pickup' | 'drop'; owed: Map<number, number>
 }) {
   const links = mapsLinks(start, route.stops)
   return (
     <section>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{title}</h2>
-        {links.length > 0 && (
-          <div className="flex gap-2">
-            {links.map((l, i) => (
-              <a key={l} href={l} target="_blank" rel="noreferrer" className="btn-secondary px-3 py-1.5 text-xs">
-                🧭 Open in Maps{links.length > 1 ? ` (part ${i + 1})` : ''}
-              </a>
-            ))}
-          </div>
+      <div className="mb-2 flex items-end justify-between gap-2">
+        <div>
+          <h2 className="font-semibold">{title}</h2>
+          <p className="text-xs text-stone-500">{hint}{route.totalKm ? ` · ${route.totalKm.toFixed(1)} km walk` : ''}</p>
+        </div>
+        {links[0] && (
+          <a href={links[0]} target="_blank" rel="noreferrer" className="btn-secondary px-3 py-1.5 text-xs">🧭 Maps</a>
         )}
       </div>
       {route.stops.length === 0 ? (
-        <Empty>{kind === 'pickup' ? 'No doorstep pickups.' : 'No doorstep drops.'}</Empty>
+        <Empty>{kind === 'pickup' ? 'No pickups.' : 'No drops.'}</Empty>
       ) : (
         <div className="space-y-2">
           {route.stops.map((o, i) => {
             const slot = kind === 'pickup' ? o.pickup_slot : o.return_slot
-            const prevSlot = i > 0 ? (kind === 'pickup' ? route.stops[i - 1].pickup_slot : route.stops[i - 1].return_slot) : null
+            const prev = i > 0 ? (kind === 'pickup' ? route.stops[i - 1].pickup_slot : route.stops[i - 1].return_slot) : null
             return (
               <div key={o.id}>
-                {slot !== prevSlot && <div className="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide text-stone-500">{slotLabel(slot)}</div>}
-                <StopCard o={o} kind={kind} seq={o.seq} legKm={o.legKm} />
+                {slot !== prev && <div className="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide text-stone-500">{slotLabel(slot)}</div>}
+                <Stop o={o} kind={kind} seq={o.seq} owed={owed} />
               </div>
             )
           })}
+          {links.length > 1 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {links.slice(1).map((l, i) => (
+                <a key={l} href={l} target="_blank" rel="noreferrer" className="text-xs text-brand-700 underline">Maps part {i + 2}</a>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>
   )
 }
 
-function StopCard({ o, kind, seq, legKm }: { o: StopOrder; kind: 'pickup' | 'drop'; seq?: number; legKm?: number }) {
+function Stop({ o, kind, seq, owed }: { o: StopOrder; kind: 'pickup' | 'drop'; seq?: number; owed: Map<number, number> }) {
+  const due = owed.get(o.customer_id) ?? 0
+  const late = kind === 'drop' && o.return_date < todayIST()
   return (
-    <div className="card flex items-start gap-3 p-3">
-      {seq != null && <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand-600 text-sm font-bold text-white">{seq}</span>}
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{o.address}</span>
-          <StatusBadge status={o.status} hindi />
+    <div className="card p-3">
+      <div className="flex items-start gap-3">
+        {seq != null && <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand-600 text-sm font-bold text-white">{seq}</span>}
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold leading-snug">{o.address}</div>
+          <div className="text-sm text-stone-600">{o.customer_name} · {o.area_name}</div>
+          <div className="text-xs text-stone-500">
+            {kind === 'pickup' ? `~${o.est_pieces} clothes` : `${o.est_pieces} clothes`}
+            {o.source === 'schedule' && ' · weekly'}
+            {late && <span className="font-semibold text-red-600"> · late, was due {formatDate(o.return_date)}</span>}
+          </div>
+          {o.notes && <div className="mt-1 text-xs text-amber-800">📝 {o.notes}</div>}
         </div>
-        <div className="text-sm text-stone-600">
-          {o.customer_name} · {o.area_name}{o.landmark && ` · ${o.landmark}`}
-        </div>
-        <div className="text-xs text-stone-500">
-          {kind === 'pickup' ? `~${o.est_pieces} clothes` : `${o.est_pieces} clothes · ${rupees(o.total)}`}
-          {o.source === 'schedule' && ' · weekly'}
-          {legKm ? ` · ${legKm < 1 ? Math.round(legKm * 1000) + ' m' : legKm.toFixed(1) + ' km'} from last stop` : ''}
-          {o.lat == null && ' · no location'}
-        </div>
-        {o.notes && <div className="mt-1 text-xs text-amber-800">📝 {o.notes}</div>}
+        <a href={`tel:${o.phone}`} className="btn-secondary size-10 shrink-0 p-0" aria-label={`Call ${o.customer_name}`}>📞</a>
       </div>
-      <div className="flex shrink-0 flex-col gap-1">
-        <a href={`tel:${o.phone}`} className="btn-secondary px-3 py-1.5 text-xs">📞 Call</a>
+      <div className="mt-3">
         {kind === 'pickup' ? (
-          <Link href={`/p/orders/${o.id}`} className="btn-primary px-3 py-1.5 text-xs">Count · गिनें</Link>
+          <Link href={`/p/orders/${o.id}`} className="btn-primary w-full py-3">Picked up · गिनें →</Link>
         ) : (
-          <form action={setStatus}>
-            <input type="hidden" name="order_id" value={o.id} />
-            <input type="hidden" name="status" value="delivered" />
-            <SubmitButton className="btn-primary w-full px-3 py-1.5 text-xs">Delivered</SubmitButton>
-          </form>
+          <div className={`grid gap-2 ${due > 0 ? 'grid-cols-2' : ''}`}>
+            <form action={deliverOrder}>
+              <input type="hidden" name="order_id" value={o.id} />
+              <SubmitButton className={`${due > 0 ? 'btn-secondary' : 'btn-primary'} w-full py-3`} pendingText="…">Delivered</SubmitButton>
+            </form>
+            {due > 0 && (
+              <form action={deliverOrder}>
+                <input type="hidden" name="order_id" value={o.id} />
+                <input type="hidden" name="paid" value="cash" />
+                <SubmitButton className="btn-primary w-full py-3" pendingText="…">Delivered + got {rupees(due)}</SubmitButton>
+              </form>
+            )}
+          </div>
         )}
       </div>
     </div>
